@@ -49,7 +49,9 @@ beforeEach(() => {
   useWalletStore.setState({ publicKey: null, connected: false });
   vi.mocked(useWalletConnect).mockReturnValue({
     handleConnect,
+    cancelConnect: vi.fn(),
     status: "idle",
+    pairingUri: null,
     attemptedWalletId: "freighter",
     showRiskDisclosure: false,
     acceptRiskDisclosure: vi.fn(),

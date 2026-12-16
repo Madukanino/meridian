@@ -132,6 +132,20 @@ describe("useWalletConnect", () => {
     expect(useToastStore.getState().toasts).toHaveLength(0);
   });
 
+  it("returns to idle without a toast for WalletConnect code 5000 during connect", async () => {
+    vi.mocked(freighterAdapter.isInstalled).mockResolvedValue(true);
+    vi.mocked(freighterAdapter.connect).mockRejectedValue({
+      code: 5000,
+      message: "User disapproved requested methods",
+    });
+    const { result } = renderHook(() => useWalletConnect());
+
+    await act(() => result.current.handleConnect());
+
+    expect(result.current.status).toBe("idle");
+    expect(useToastStore.getState().toasts).toHaveLength(0);
+  });
+
   it("shows an error toast for unexpected connect failures", async () => {
     vi.mocked(freighterAdapter.isInstalled).mockResolvedValue(true);
     vi.mocked(freighterAdapter.connect).mockRejectedValue(
@@ -218,5 +232,45 @@ describe("useWalletConnect — risk disclosure gate (#720)", () => {
 
     expect(result.current.showRiskDisclosure).toBe(false);
     expect(freighterAdapter.connect).toHaveBeenCalledOnce();
+  });
+
+  it("keeps status at pairing when returning to the tab via visibilitychange and resets on cancelConnect", async () => {
+    const uri = "wc:test-topic@2?relay-protocol=irn&symKey=abc";
+    vi.mocked(freighterAdapter.isInstalled).mockResolvedValue(true);
+    vi.mocked(freighterAdapter.connect).mockImplementation(
+      (opts?: { onPairingUri?: (u: string) => void }) =>
+        new Promise<string>(() => {
+          opts?.onPairingUri?.(uri);
+        })
+    );
+
+    const { result } = renderHook(() => useWalletConnect());
+
+    act(() => {
+      void result.current.handleConnect();
+    });
+
+    await vi.waitFor(() => {
+      expect(result.current.status).toBe("pairing");
+      expect(result.current.pairingUri).toBe(uri);
+    });
+
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "visible",
+    });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+    expect(result.current.status).toBe("pairing");
+    expect(result.current.pairingUri).toBe(uri);
+
+    act(() => {
+      result.current.cancelConnect();
+    });
+
+    expect(result.current.status).toBe("idle");
+    expect(result.current.pairingUri).toBeNull();
   });
 });

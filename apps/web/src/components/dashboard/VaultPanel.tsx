@@ -6,12 +6,18 @@ import { useWalletStore } from "../../store/wallet";
 import { useWalletConnect } from "../../hooks/useWalletConnect";
 import { useRiskDisclosure } from "../../hooks/useRiskDisclosure";
 import { useUsdcBalance } from "../../hooks/useUsdcBalance";
-import { getWalletMeta, hasAcceptedRiskDisclosure } from "../../lib/wallet";
+import {
+  getWalletConnectSessionTopic,
+  getWalletMeta,
+  hasAcceptedRiskDisclosure,
+} from "../../lib/wallet";
+import { Notice } from "../ui/Notice";
 import { PositionSummary } from "./PositionSummary";
 import { YieldHistoryChart } from "./YieldHistoryChart";
 import { DepositTab } from "./DepositTab";
 import { WithdrawTab } from "./WithdrawTab";
 import { RiskDisclosureModal } from "../onboarding/RiskDisclosureModal";
+import { PairingDialog } from "../onboarding/PairingDialog";
 import { useTranslation } from "react-i18next";
 import { PROTOCOL_LABEL } from "../../lib/protocolLabels";
 
@@ -35,7 +41,9 @@ export function VaultPanel() {
   } = useUsdcBalance();
   const {
     handleConnect,
+    cancelConnect,
     status: connectStatus,
+    pairingUri,
     attemptedWalletId,
     showRiskDisclosure,
     acceptRiskDisclosure,
@@ -46,7 +54,13 @@ export function VaultPanel() {
     isError: positionsError,
     refetch: refetchPositions,
   } = usePositions(publicKey);
-  const { deposit, withdraw, isDepositing, isWithdrawing } = useVaultActions();
+  const {
+    deposit,
+    withdraw,
+    isDepositing,
+    isWithdrawing,
+    awaitingMobileWallet,
+  } = useVaultActions();
 
   const [tab, setTab] = useState<Tab>("deposit");
   const [amount, setAmount] = useState("");
@@ -129,6 +143,20 @@ export function VaultPanel() {
     setTab(next);
     setAmount("");
   }
+
+  const isTouchDevice =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse)").matches;
+  const sessionTopic = awaitingMobileWallet
+    ? getWalletConnectSessionTopic()
+    : null;
+  const mobileWalletAction = isTouchDevice
+    ? {
+        label: t("walletConnect.openWalletApp"),
+        href: sessionTopic ? `wc:${sessionTopic}@2` : "wc:",
+      }
+    : undefined;
 
   return (
     <div className="rounded-2xl border border-gray-800 bg-deep overflow-hidden shadow-xl shadow-black/40">
@@ -272,6 +300,9 @@ export function VaultPanel() {
                 onCancel={cancelRiskDisclosure}
               />
             )}
+            {connectStatus === "pairing" && pairingUri && (
+              <PairingDialog uri={pairingUri} onCancel={cancelConnect} />
+            )}
             <p className="text-sm text-gray-400 leading-relaxed">
               {t("vaultPanel.connectUSDC")}
             </p>
@@ -299,30 +330,52 @@ export function VaultPanel() {
             )}
           </div>
         ) : tab === "deposit" ? (
-          <DepositTab
-            amount={amount}
-            onAmountChange={setAmount}
-            onAmountKeyDown={onAmountKeyDown}
-            bestVault={bestVault}
-            position={position}
-            hasPosition={!!hasPosition}
-            isDepositing={isDepositing}
-            onSubmit={handleDeposit}
-            availableBalance={availableBalance}
-            isBalanceError={balanceError}
-            onRetryBalance={refetchBalance}
-          />
+          <div className="space-y-4">
+            <DepositTab
+              amount={amount}
+              onAmountChange={setAmount}
+              onAmountKeyDown={onAmountKeyDown}
+              bestVault={bestVault}
+              position={position}
+              hasPosition={!!hasPosition}
+              isDepositing={isDepositing}
+              onSubmit={handleDeposit}
+              availableBalance={availableBalance}
+              isBalanceError={balanceError}
+              onRetryBalance={refetchBalance}
+            />
+            {isDepositing && awaitingMobileWallet && (
+              <Notice
+                tone="info"
+                glyph="partial"
+                action={mobileWalletAction}
+              >
+                {t("walletConnect.confirmInWalletApp")}
+              </Notice>
+            )}
+          </div>
         ) : (
-          <WithdrawTab
-            amount={amount}
-            onAmountChange={setAmount}
-            onAmountKeyDown={onAmountKeyDown}
-            bestVault={bestVault}
-            position={position}
-            hasPosition={!!hasPosition}
-            isWithdrawing={isWithdrawing}
-            onSubmit={handleWithdraw}
-          />
+          <div className="space-y-4">
+            <WithdrawTab
+              amount={amount}
+              onAmountChange={setAmount}
+              onAmountKeyDown={onAmountKeyDown}
+              bestVault={bestVault}
+              position={position}
+              hasPosition={!!hasPosition}
+              isWithdrawing={isWithdrawing}
+              onSubmit={handleWithdraw}
+            />
+            {isWithdrawing && awaitingMobileWallet && (
+              <Notice
+                tone="info"
+                glyph="partial"
+                action={mobileWalletAction}
+              >
+                {t("walletConnect.confirmInWalletApp")}
+              </Notice>
+            )}
+          </div>
         )}
         {depositRiskDisclosure.show && (
           <RiskDisclosureModal

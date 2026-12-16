@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useWalletStore } from "../store/wallet";
 import {
   getSelectedWalletId,
@@ -11,7 +11,14 @@ import { useToastStore } from "../store/toast";
 import { useTranslation } from "react-i18next";
 import { mapError } from "../lib/errorMapper";
 
-export type ConnectStatus = "idle" | "connecting" | "no-extension";
+export type ConnectStatus = "idle" | "connecting" | "pairing" | "no-extension";
+
+interface PairingConnectAdapter {
+  connect(options?: {
+    onPairingUri?: (uri: string) => void;
+    signal?: AbortSignal;
+  }): Promise<string>;
+}
 
 interface UseWalletConnectOptions {
   // For call sites where connecting isn't a deposit action, e.g. AdminLogin.
@@ -24,6 +31,8 @@ export function useWalletConnect(options: UseWalletConnectOptions = {}) {
   const { connect } = useWalletStore();
   const { push } = useToastStore();
   const [status, setStatus] = useState<ConnectStatus>("idle");
+  const [pairingUri, setPairingUri] = useState<string | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
   // The wallet handleConnect most recently attempted — meaningful once
   // status is "connecting" or "no-extension", so the UI knows which
   // wallet's install link to show. Defaults to the persisted selection so a
@@ -41,6 +50,13 @@ export function useWalletConnect(options: UseWalletConnectOptions = {}) {
   // gated callback instead of a separate walletIdToConnect state.
   const riskDisclosure = useRiskDisclosure();
 
+  const cancelConnect = useCallback(() => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setPairingUri(null);
+    setStatus("idle");
+  }, []);
+
   async function connectNow(walletId: WalletId) {
     setAttemptedWalletId(walletId);
     const adapter = getWalletAdapter(walletId);
@@ -50,25 +66,68 @@ export function useWalletConnect(options: UseWalletConnectOptions = {}) {
       return;
     }
 
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    setPairingUri(null);
     setStatus("connecting");
     try {
-      const key = await adapter.connect();
+      const pairingAdapter = adapter as unknown as PairingConnectAdapter;
+      const key = await pairingAdapter.connect({
+        onPairingUri: (uri: string) => {
+          if (controller.signal.aborted) return;
+          setPairingUri(uri);
+          setStatus("pairing");
+        },
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
       // Only persisted on success: a failed or cancelled connect attempt
       // must not silently switch which wallet future sign/reconnect calls
       // (which dispatch off the persisted selection) go through.
       setSelectedWalletId(walletId);
       connect(key);
+      setPairingUri(null);
       setStatus("idle");
       push("success", t("walletConnect.walletConnected"));
     } catch (err) {
-      const message = err instanceof Error ? err.message : "";
+      if (controller.signal.aborted) {
+        setPairingUri(null);
+        setStatus("idle");
+        return;
+      }
+      const code =
+        typeof err === "object" && err !== null && "code" in err
+          ? (err as { code?: unknown }).code
+          : undefined;
+      if (code === 5000) {
+        setPairingUri(null);
+        setStatus("idle");
+        return;
+      }
+      const message =
+        err instanceof Error
+          ? err.message
+          : typeof err === "object" &&
+              err !== null &&
+              "message" in err &&
+              typeof (err as { message?: unknown }).message === "string"
+            ? (err as { message: string }).message
+            : "";
       // User closed the popup — not an error worth surfacing
       if (!message || /cancel|decline|reject/i.test(message)) {
+        setPairingUri(null);
         setStatus("idle");
         return;
       }
       push("error", mapError(err, t).message);
+      setPairingUri(null);
       setStatus("idle");
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
     }
   }
 
@@ -91,7 +150,9 @@ export function useWalletConnect(options: UseWalletConnectOptions = {}) {
   // AdminLogin keep consuming these names unchanged.
   return {
     handleConnect,
+    cancelConnect,
     status,
+    pairingUri,
     attemptedWalletId,
     showRiskDisclosure: riskDisclosure.show,
     acceptRiskDisclosure: riskDisclosure.accept,

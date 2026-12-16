@@ -4,6 +4,7 @@ import { shortenAddress } from "@meridian/shared";
 import { useWalletConnect } from "../../hooks/useWalletConnect";
 import { WALLETS, type WalletId } from "../../lib/wallet";
 import { RiskDisclosureModal } from "./RiskDisclosureModal";
+import { PairingDialog } from "./PairingDialog";
 import { Copy, Check, ChevronDown } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -14,7 +15,9 @@ export function WalletConnect() {
   const { push } = useToastStore();
   const {
     handleConnect,
+    cancelConnect,
     status,
+    pairingUri,
     showRiskDisclosure,
     acceptRiskDisclosure,
     cancelRiskDisclosure,
@@ -214,6 +217,10 @@ export function WalletConnect() {
           onAccept={acceptRiskDisclosure}
           onCancel={cancelRiskDisclosure}
         />
+      )}
+
+      {status === "pairing" && pairingUri && (
+        <PairingDialog uri={pairingUri} onCancel={cancelConnect} />
       )}
 
       <button
