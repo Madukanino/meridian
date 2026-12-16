@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { renderHook } from "@testing-library/react";
+import { renderHook, act } from "@testing-library/react";
 import { APP_NETWORK, STELLAR_NETWORKS } from "@meridian/shared";
 import { useSignAndSubmit } from "../../hooks/useSignAndSubmit";
 import { useWalletStore } from "../../store/wallet";
@@ -10,7 +10,10 @@ const KEY = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
 // build rather than whatever the persisted store happens to hold (#851).
 const OTHER_NETWORK = APP_NETWORK.network === "testnet" ? "mainnet" : "testnet";
 
+let selectedWalletId = "freighter";
+
 vi.mock("../../lib/wallet", () => ({
+  getSelectedWalletId: () => selectedWalletId,
   wallet: {
     sign: vi.fn(async () => "SIGNED_XDR"),
     isAuthorized: vi.fn(async () => true),
@@ -30,6 +33,7 @@ import { WALLET_DISCONNECTED_ERROR } from "../../lib/errorMapper";
 describe("useSignAndSubmit (#965)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    selectedWalletId = "freighter";
     vi.mocked(wallet.isAuthorized).mockResolvedValue(true);
     useWalletStore.setState({
       publicKey: KEY,
@@ -89,6 +93,24 @@ describe("useSignAndSubmit (#965)", () => {
       expect(wallet.sign).not.toHaveBeenCalled();
       expect(api.submitTx).not.toHaveBeenCalled();
     });
+
+    it("disconnects the wallet so the connect prompt is shown when sign fails after a dead ping", async () => {
+      selectedWalletId = "walletconnect";
+      vi.mocked(wallet.sign).mockRejectedValueOnce(
+        new Error("Wallet is not connected")
+      );
+      const { result } = renderHook(() => useSignAndSubmit());
+
+      await act(async () => {
+        await expect(result.current.signAndSubmit("XDR")).rejects.toThrow(
+          "Wallet is not connected"
+        );
+      });
+
+      expect(useWalletStore.getState().connected).toBe(false);
+      expect(useWalletStore.getState().publicKey).toBeNull();
+      expect(api.submitTx).not.toHaveBeenCalled();
+    });
   });
 
   describe("revalidation on success", () => {
@@ -117,6 +139,93 @@ describe("useSignAndSubmit (#965)", () => {
       );
       expect(api.submitTx).toHaveBeenCalledWith({ xdr: "SIGNED_XDR" });
       expect(useWalletStore.getState().connected).toBe(true);
+    });
+  });
+
+  describe("awaitingMobileWallet", () => {
+    it("is true while signing with walletconnect and clears on success", async () => {
+      selectedWalletId = "walletconnect";
+      let resolveSign!: (value: string) => void;
+      vi.mocked(wallet.sign).mockImplementation(
+        () =>
+          new Promise<string>((resolve) => {
+            resolveSign = resolve;
+          })
+      );
+
+      const { result } = renderHook(() => useSignAndSubmit());
+      expect(result.current.awaitingMobileWallet).toBe(false);
+
+      let signPromise!: Promise<void>;
+      await act(async () => {
+        signPromise = result.current.signAndSubmit("UNSIGNED_XDR");
+        await Promise.resolve();
+      });
+
+      expect(result.current.awaitingMobileWallet).toBe(true);
+
+      await act(async () => {
+        resolveSign("SIGNED_XDR");
+        await signPromise;
+      });
+
+      expect(result.current.awaitingMobileWallet).toBe(false);
+    });
+
+    it("clears on rejection or timeout", async () => {
+      selectedWalletId = "walletconnect";
+      let rejectSign!: (err: unknown) => void;
+      vi.mocked(wallet.sign).mockImplementation(
+        () =>
+          new Promise<string>((_, reject) => {
+            rejectSign = reject;
+          })
+      );
+
+      const { result } = renderHook(() => useSignAndSubmit());
+
+      let signPromise!: Promise<void>;
+      await act(async () => {
+        signPromise = result.current.signAndSubmit("UNSIGNED_XDR");
+        await Promise.resolve();
+      });
+
+      expect(result.current.awaitingMobileWallet).toBe(true);
+
+      await act(async () => {
+        rejectSign({ code: 8000, message: "Request expired" });
+        await expect(signPromise).rejects.toMatchObject({ code: 8000 });
+      });
+
+      expect(result.current.awaitingMobileWallet).toBe(false);
+    });
+
+    it("stays false for non-walletconnect wallets", async () => {
+      selectedWalletId = "freighter";
+      let resolveSign!: (value: string) => void;
+      vi.mocked(wallet.sign).mockImplementation(
+        () =>
+          new Promise<string>((resolve) => {
+            resolveSign = resolve;
+          })
+      );
+
+      const { result } = renderHook(() => useSignAndSubmit());
+
+      let signPromise!: Promise<void>;
+      await act(async () => {
+        signPromise = result.current.signAndSubmit("UNSIGNED_XDR");
+        await Promise.resolve();
+      });
+
+      expect(result.current.awaitingMobileWallet).toBe(false);
+
+      await act(async () => {
+        resolveSign("SIGNED_XDR");
+        await signPromise;
+      });
+
+      expect(result.current.awaitingMobileWallet).toBe(false);
     });
   });
 });

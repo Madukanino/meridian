@@ -100,6 +100,94 @@ async function withMockWallet<T>(
   return real();
 }
 
+export interface WalletCallOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  onPairingUri?: (uri: string) => void;
+}
+
+export class WalletTimeoutError extends Error {
+  readonly operation: string;
+
+  constructor(operation: string, timeoutMs: number) {
+    super(`Wallet ${operation} timed out after ${timeoutMs}ms`);
+    this.name = "WalletTimeoutError";
+    this.operation = operation;
+  }
+}
+
+export class WalletCancelledError extends Error {
+  readonly operation: string;
+
+  constructor(operation: string) {
+    super(`Wallet ${operation} was cancelled`);
+    this.name = "WalletCancelledError";
+    this.operation = operation;
+  }
+}
+
+export const DEFAULT_WALLET_CONNECT_TIMEOUT_MS = 120_000;
+export const DEFAULT_WALLET_SIGN_TIMEOUT_MS = 120_000;
+export const PING_TIMEOUT_MS = 5_000;
+
+export function withWalletDeadline<T>(
+  operation: "connect" | "sign",
+  promise: Promise<T>,
+  options?: WalletCallOptions
+): Promise<T> {
+  const signal = options?.signal;
+  if (signal?.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(new WalletCancelledError(operation));
+  }
+
+  const timeoutMs =
+    options?.timeoutMs ??
+    (operation === "connect"
+      ? DEFAULT_WALLET_CONNECT_TIMEOUT_MS
+      : DEFAULT_WALLET_SIGN_TIMEOUT_MS);
+
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new WalletCancelledError(operation));
+    };
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new WalletTimeoutError(operation, timeoutMs));
+    }, timeoutMs);
+
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      }
+    );
+  });
+}
+
 /**
  * Common interface every supported wallet implements. Call sites depend on
  * this, not on any wallet-specific API, so adding a wallet means adding an
@@ -110,8 +198,12 @@ export interface WalletAdapter {
   // Whether the user has granted this site access. False if the wallet is
   // absent or the site permission was revoked.
   isAuthorized(): Promise<boolean>;
-  connect(): Promise<string>;
-  sign(xdr: string, networkPassphrase: string): Promise<string>;
+  connect(options?: WalletCallOptions): Promise<string>;
+  sign(
+    xdr: string,
+    networkPassphrase: string,
+    options?: WalletCallOptions
+  ): Promise<string>;
 }
 
 class FreighterWallet implements WalletAdapter {
@@ -457,6 +549,18 @@ export function setSelectedWalletId(id: WalletId): void {
   window.localStorage.setItem(SELECTED_WALLET_STORAGE_KEY, id);
 }
 
+const WALLETCONNECT_SESSION_TOPIC_STORAGE_KEY = "meridian-wc-session-topic";
+
+/** Returns the stored WalletConnect v2 session topic, if any. */
+export function getWalletConnectSessionTopic(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(WALLETCONNECT_SESSION_TOPIC_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
 // A general usage acknowledgement (#720), shown before any wallet is
 // chosen, so there is no wallet identity yet to key it to. One flag per
 // browser rather than per wallet.
@@ -489,7 +593,12 @@ export function getWalletAdapter(id: WalletId): WalletAdapter {
 export const wallet: WalletAdapter = {
   isInstalled: () => getWalletAdapter(getSelectedWalletId()).isInstalled(),
   isAuthorized: () => getWalletAdapter(getSelectedWalletId()).isAuthorized(),
-  connect: () => getWalletAdapter(getSelectedWalletId()).connect(),
-  sign: (xdr, networkPassphrase) =>
-    getWalletAdapter(getSelectedWalletId()).sign(xdr, networkPassphrase),
+  connect: (options) =>
+    getWalletAdapter(getSelectedWalletId()).connect(options),
+  sign: (xdr, networkPassphrase, options) =>
+    getWalletAdapter(getSelectedWalletId()).sign(
+      xdr,
+      networkPassphrase,
+      options
+    ),
 };

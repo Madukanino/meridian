@@ -20,6 +20,31 @@ import type { TFunction } from "i18next";
 export const WALLET_DISCONNECTED_ERROR = "WALLET_DISCONNECTED";
 
 /**
+ * WalletConnect v2 JSON-RPC error codes mapped to localized user messages.
+ *  - 5000: user rejected the signing request
+ *  - 5001: user disapproved the chain or method
+ *  - 6000: session disconnected by the wallet
+ *  - 8000: session or request expired
+ */
+const WALLETCONNECT_CODE_TO_KEY: Record<number, string> = {
+  5000: "walletConnect.signRejected",
+  5001: "walletConnect.chainUnsupported",
+  6000: "walletConnect.walletDisconnected",
+  8000: "walletConnect.sessionExpired",
+};
+
+function hasNumericCodeAndMessage(
+  err: unknown
+): err is { code: number; message: string } {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    typeof (err as { code?: unknown }).code === "number" &&
+    typeof (err as { message?: unknown }).message === "string"
+  );
+}
+
+/**
  * Map from the exact server-sent error strings defined in
  * `packages/api-core/src/tx.ts` to i18n translation keys.
  */
@@ -63,6 +88,7 @@ const SERVER_MESSAGE_TO_KEY: Record<string, string> = {
   // translated `walletConnect.walletDisconnected` string (which differs per
   // locale and so would never match here in fr).
   [WALLET_DISCONNECTED_ERROR]: "errors.walletDisconnected",
+  "Wallet is not connected": "errors.walletDisconnected",
 
   // wallet.connect() / wallet.sign() — user closed the popup or rejected the
   // request. These strings come from the wallet adapters / SDKs, which do not
@@ -151,6 +177,10 @@ export function mapError(
   t: TFunction,
   fallbackKey?: string
 ): MappedError {
+  if (hasNumericCodeAndMessage(err) && err.code in WALLETCONNECT_CODE_TO_KEY) {
+    return { message: t(WALLETCONNECT_CODE_TO_KEY[err.code]!) };
+  }
+
   if (!(err instanceof Error)) {
     return { message: fallbackKey ? t(fallbackKey) : t("errors.unknown") };
   }
